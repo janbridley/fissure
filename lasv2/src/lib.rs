@@ -67,7 +67,8 @@ pub fn lasv2<T: Float>(
         let mut ga_small = true;
         if ga > fa {
             pmax = 2;
-            if (fa / ga) < T::epsilon() {
+            // LAPACK's xLAMCH('E') is half the spacing at one for round-to-nearest.
+            if (fa / ga) < T::epsilon() / two {
                 // Absolute value of g is very large.
                 ga_small = false;
                 *ssmax = ga;
