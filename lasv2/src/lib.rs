@@ -55,7 +55,7 @@ pub fn lasv2<T: Float>(
     let gt = *g;
     let ga = gt.abs();
 
-    let (mut clt, mut srt, mut slt, mut crt) = (T::one(), T::one(), T::one(), T::one());
+    let [mut clt, mut srt, mut slt, mut crt] = [T::one(); 4];
 
     if ga == T::zero() {
         // Diagonal matrix
@@ -67,7 +67,8 @@ pub fn lasv2<T: Float>(
         let mut ga_small = true;
         if ga > fa {
             pmax = 2;
-            if (fa / ga) < T::epsilon() {
+            // LAPACK's xLAMCH('E') is half the spacing at one for round-to-nearest.
+            if (fa / ga) < T::epsilon() / two {
                 // Absolute value of g is very large.
                 ga_small = false;
                 *ssmax = ga;
@@ -90,15 +91,15 @@ pub fn lasv2<T: Float>(
                 d / fa
             }; // Note that 0.0 <= l <= 1.0
             let m = gt / ft; // Note that abs(m) <= 1/ε
-            let mm = m * m;
+            let mm = m.powi(2);
 
             let mut t = two - l; // T >= 1.0
 
-            let s = (mm + t * t).sqrt(); // 1 <= s <= 1 + 1/ε
+            let s = (mm + t.powi(2)).sqrt(); // 1 <= s <= 1 + 1/ε
             let r = if l == T::zero() {
                 m.abs()
             } else {
-                (mm + l * l).sqrt()
+                (mm + l.powi(2)).sqrt()
             }; // 0 <= r <= 1 + 1/ε
 
             let a = (s + r) / two; // 1 <= a <= 1 + abs(m);
@@ -144,6 +145,31 @@ mod tests {
 
     const SMALL_F64: f64 = 1e-15;
     const LARGE_F64: f64 = 1e30;
+
+    #[rstest]
+    #[case::single(f32::EPSILON / 2.0)]
+    #[case::double(f64::EPSILON / 2.0)]
+    fn test_large_g_threshold<T: Float>(#[case] cutoff: T) {
+        let two = T::one() + T::one();
+        let g = -T::one();
+        let step = cutoff * T::epsilon();
+        for (x, large_g) in [
+            (cutoff - step, true),
+            (cutoff, false),
+            (cutoff + step, false),
+        ] {
+            for (f, h) in [(x, x / two), (x / two, x)] {
+                let [mut lo, mut hi, mut sr, mut cr, mut sl, mut cl] = [T::zero(); 6];
+                lasv2(
+                    &f, &g, &h, &mut lo, &mut hi, &mut sr, &mut cr, &mut sl, &mut cl,
+                );
+
+                // Negative g distinguishes the branches by the signs of both values.
+                assert_eq!(hi.is_sign_negative(), large_g);
+                assert_eq!(lo.is_sign_negative(), large_g);
+            }
+        }
+    }
 
     #[rstest]
     #[case::eye((1.0, 0.0, 1.0))]
