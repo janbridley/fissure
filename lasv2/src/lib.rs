@@ -36,25 +36,16 @@ pub fn lasv2<T: Float>(
 ) {
     let two = T::one() + T::one();
     let four = two + two;
-    let mut ft = *f;
-    let mut ht = *h;
-    let mut fa = ft.abs();
-    let mut ha = h.abs();
 
-    // pmax indexes the largest element in the matrix, in order [f, g, [0], h]
-    let mut pmax = 1;
-    let swap = ha > fa;
-    if swap {
-        pmax = 3;
-        // let (ft, ht) = (ht, ft);
-        std::mem::swap(&mut ft, &mut ht);
-        std::mem::swap(&mut fa, &mut ha);
-    }
-    // Now fa >= ha
-
+    // Order the diagonal entries by magnitude.
+    let swap = h.abs() > f.abs();
+    let (ft, ht) = if swap { (*h, *f) } else { (*f, *h) };
+    let (fa, ha) = (ft.abs(), ht.abs());
     let gt = *g;
     let ga = gt.abs();
 
+    // pmax indexes the largest magnitude among f (1), g (2), and h (3).
+    let mut pmax = if swap { 3 } else { 1 };
     let [mut clt, mut srt, mut slt, mut crt] = [T::one(); 4];
 
     if ga == T::zero() {
