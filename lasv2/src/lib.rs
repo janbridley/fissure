@@ -58,17 +58,20 @@ pub fn lasv2<T: Float>(
         (clt, crt) = (T::one(), T::one());
         (slt, srt) = (T::zero(), T::zero());
     } else if ga > scaled && fa.is_finite() {
-        // Absolute value of g is very large.
-        use_rotation_signs = true;
-        *ssmax = ga;
-        *ssmin = if ha > T::one() {
+        // Both snr and csl are 1, so the leading value has the sign of g.
+        *ssmax = gt;
+        let small = if ha > T::one() {
             fa / (ga / ha)
         } else {
             (fa / ga) * ha
         };
-        (clt, srt) = (T::one(), T::one());
-        slt = ht / gt;
-        crt = ft / gt;
+        *ssmin = small.copysign(gt.signum() * f.signum() * h.signum());
+
+        // Using the original diagonals here undoes the swap directly.
+        (*csl, *snr) = (T::one(), T::one());
+        *snl = *h / gt;
+        *csr = *f / gt;
+        return;
     } else {
         // Normal case
         let d = fa - ha;
@@ -117,7 +120,7 @@ pub fn lasv2<T: Float>(
     }
 
     if use_rotation_signs {
-        // Keep the rotation-based sign rule for very large g and NaNs.
+        // Keep the rotation-based sign rule for NaNs.
         let (rotation, entry) = if ga > fa { (srt, gt) } else { (crt, ft) };
         let tsign = rotation.signum() * clt.signum() * entry.signum();
         *ssmax = ssmax.copysign(tsign);
@@ -143,7 +146,7 @@ mod tests {
     #[rstest]
     #[case::single(f32::EPSILON / 2.0)]
     #[case::double(f64::EPSILON / 2.0)]
-    fn test_large_g_threshold<T: Float>(#[case] cutoff: T) {
+    fn test_large_g_threshold<T: Float + std::fmt::Debug>(#[case] cutoff: T) {
         let two = T::one() + T::one();
         let g = -T::one();
         let step = cutoff * T::epsilon();
@@ -161,6 +164,10 @@ mod tests {
                 // Negative g distinguishes the branches by the signs of both values.
                 assert_eq!(hi.is_sign_negative(), large_g);
                 assert_eq!(lo.is_sign_negative(), large_g);
+                if large_g {
+                    assert_eq!(hi, g);
+                    assert_eq!((sr, cr, sl, cl), (T::one(), f / g, h / g, T::one()));
+                }
             }
         }
     }
