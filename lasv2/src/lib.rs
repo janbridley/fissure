@@ -104,7 +104,7 @@ pub fn lasv2<T: Float>(
             (true, false) => gt / d.copysign(ft) + m / t,
             (false, _) => (m / (s + t) + m / (r + l)) * (T::one() + a),
         };
-        l = (t * t + four).sqrt();
+        l = (t.powi(2) + four).sqrt();
         crt = two / l;
         srt = t / l;
         clt = (crt + srt * m) / a;
