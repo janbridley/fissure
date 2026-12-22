@@ -129,29 +129,31 @@ pub fn svd3(m: Mat3) -> (Mat3, [f64; 3], Mat3) {
     let s: Mat3 = m.map(|row| row.map(|x| x * inv_scale));
 
     // Form B = A^T A (symmetric), then derive characteristic polynomial coefficients
-    let b00 = s[0][0] * s[0][0] + s[1][0] * s[1][0] + s[2][0] * s[2][0];
-    let b01 = s[0][0] * s[0][1] + s[1][0] * s[1][1] + s[2][0] * s[2][1];
-    let b02 = s[0][0] * s[0][2] + s[1][0] * s[1][2] + s[2][0] * s[2][2];
-    let b11 = s[0][1] * s[0][1] + s[1][1] * s[1][1] + s[2][1] * s[2][1];
-    let b12 = s[0][1] * s[0][2] + s[1][1] * s[1][2] + s[2][1] * s[2][2];
-    let b22 = s[0][2] * s[0][2] + s[1][2] * s[1][2] + s[2][2] * s[2][2];
+    let b00 = s[2][0].mul_add(s[2][0], s[1][0].mul_add(s[1][0], s[0][0] * s[0][0]));
+    let b01 = s[2][0].mul_add(s[2][1], s[1][0].mul_add(s[1][1], s[0][0] * s[0][1]));
+    let b02 = s[2][0].mul_add(s[2][2], s[1][0].mul_add(s[1][2], s[0][0] * s[0][2]));
+    let b11 = s[2][1].mul_add(s[2][1], s[1][1].mul_add(s[1][1], s[0][1] * s[0][1]));
+    let b12 = s[2][1].mul_add(s[2][2], s[1][1].mul_add(s[1][2], s[0][1] * s[0][2]));
+    let b22 = s[2][2].mul_add(s[2][2], s[1][2].mul_add(s[1][2], s[0][2] * s[0][2]));
 
     let a_coeff = b00 + b11 + b22;
 
-    let minor01 = b00 * b11 - b01 * b01;
-    let minor02 = b00 * b22 - b02 * b02;
-    let minor12 = b11 * b22 - b12 * b12;
+    let minor01 = b01.mul_add(-b01, b00 * b11);
+    let minor02 = b02.mul_add(-b02, b00 * b22);
+    let minor12 = b12.mul_add(-b12, b11 * b22);
     let b_coeff = minor01 + minor02 + minor12;
 
-    let c_coeff = b00 * minor12 - b01 * (b01 * b22 - b12 * b02) + b02 * (b01 * b12 - b11 * b02);
+    let c_coeff = b02.mul_add(
+        b11.mul_add(-b02, b01 * b12),
+        b01.mul_add(-b12.mul_add(-b02, b01 * b22), b00 * minor12),
+    );
 
-    let (lambda1, lambda2, lambda3) =
-        solve_characteristic_polynomial(a_coeff, b_coeff, c_coeff);
+    let evals = solve_characteristic_polynomial(a_coeff, b_coeff, c_coeff);
 
     // Right singular vectors from eigenvectors of B = A^T A
     let b: Mat3 = [[b00, b01, b02], [b01, b11, b12], [b02, b12, b22]];
 
-    let mut v = sym_evecs_from_evals(&b, [lambda1, lambda2, lambda3]);
+    let mut v = sym_evecs_from_evals(&b, evals);
     if det3(&v) < 0.0 {
         for row in &mut v {
             row[2] = -row[2];
@@ -162,10 +164,18 @@ pub fn svd3(m: Mat3) -> (Mat3, [f64; 3], Mat3) {
     let av: [[f64; 3]; 3] = std::array::from_fn(|i| mat3_mul_vec(&s, [v[0][i], v[1][i], v[2][i]]));
 
     let s0 = dot(av[0], av[0]).sqrt();
-    let u0 = if s0 > 1e-10 { av[0].map(|x| x / s0) } else { [1.0, 0.0, 0.0] };
+    let u0 = if s0 > 1e-10 {
+        av[0].map(|x| x / s0)
+    } else {
+        [1.0, 0.0, 0.0]
+    };
 
     let s1 = dot(av[1], av[1]).sqrt();
-    let u1 = if s1 > 1e-10 { av[1].map(|x| x / s1) } else { perp(u0) };
+    let u1 = if s1 > 1e-10 {
+        av[1].map(|x| x / s1)
+    } else {
+        perp(u0)
+    };
 
     let u2 = cross(u0, u1);
     let sigmas = [s0 * scale, s1 * scale, dot(u2, av[2]) * scale];
@@ -178,16 +188,16 @@ pub fn svd3(m: Mat3) -> (Mat3, [f64; 3], Mat3) {
 /// Computes the dot product of two 3D vectors.
 #[inline]
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+    a[2].mul_add(b[2], a[1].mul_add(b[1], a[0] * b[0]))
 }
 
 /// Computes the cross product of two 3D vectors.
 #[inline]
 fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
+        a[2].mul_add(-b[1], a[1] * b[2]),
+        a[0].mul_add(-b[2], a[2] * b[0]),
+        a[1].mul_add(-b[0], a[0] * b[1]),
     ]
 }
 
@@ -212,25 +222,25 @@ fn mat3_mul_vec(m: &Mat3, v: [f64; 3]) -> [f64; 3] {
 /// Computes the determinant of a 3×3 matrix.
 #[inline]
 fn det3(m: &Mat3) -> f64 {
-    m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
-        - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
-        + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
+    m[0][2].mul_add(
+        m[1][1].mul_add(-m[2][0], m[1][0] * m[2][1]),
+        m[0][1].mul_add(
+            -m[1][2].mul_add(-m[2][0], m[1][0] * m[2][2]),
+            m[0][0] * m[1][2].mul_add(-m[2][1], m[1][1] * m[2][2]),
+        ),
+    )
 }
 
 /// Solves the characteristic polynomial λ³ − a·λ² + b·λ − c = 0
 /// using Viète's trigonometric method for the depressed cubic.
 #[inline]
-fn solve_characteristic_polynomial(
-    a_coeff: f64,
-    b_coeff: f64,
-    c_coeff: f64,
-) -> (f64, f64, f64) {
+fn solve_characteristic_polynomial(a_coeff: f64, b_coeff: f64, c_coeff: f64) -> [f64; 3] {
     let a3 = a_coeff / 3.0;
-    let p = b_coeff - a_coeff * a3;
-    let q = -2.0 * a3 * a3 * a3 + a3 * b_coeff - c_coeff;
+    let p = a_coeff.mul_add(-a3, b_coeff);
+    let q = a3.mul_add(b_coeff, -2.0 * a3 * a3 * a3) - c_coeff;
 
     if p >= 0.0 {
-        return (a3, a3, a3);
+        return [a3; 3];
     }
 
     let s = (-p / 3.0).sqrt();
@@ -242,17 +252,17 @@ fn solve_characteristic_polynomial(
     let sin_t = theta.sin();
     let sqrt3_half = 0.5 * 3.0_f64.sqrt();
 
-    let l0 = a3 + m * cos_t;
-    let l1 = a3 + m * (cos_t * (-0.5) + sqrt3_half * sin_t);
-    let l2 = a3 + m * (cos_t * (-0.5) - sqrt3_half * sin_t);
+    let l0 = m.mul_add(cos_t, a3);
+    let l1 = m.mul_add(sqrt3_half.mul_add(sin_t, cos_t * (-0.5)), a3);
+    let l2 = m.mul_add(sqrt3_half.mul_add(-sin_t, cos_t * (-0.5)), a3);
 
-    (l0, l1, l2)
+    [l0, l1, l2]
 }
 
 /// Extracts eigenvectors of a symmetric 3×3 matrix from known eigenvalues.
 #[inline]
 fn sym_evecs_from_evals(m: &Mat3, evals: [f64; 3]) -> Mat3 {
-    let off_diag = m[0][1] * m[0][1] + m[0][2] * m[0][2] + m[1][2] * m[1][2];
+    let off_diag = m[1][2].mul_add(m[1][2], m[0][2].mul_add(m[0][2], m[0][1] * m[0][1]));
     if off_diag <= 1e-20 {
         // Diagonal matrix: map eigenvalues to diagonal positions in descending order
         let diag = [m[0][0], m[1][1], m[2][2]];
@@ -268,9 +278,7 @@ fn sym_evecs_from_evals(m: &Mat3, evals: [f64; 3]) -> Mat3 {
     let e0 = sym_evec0(m, evals[0]);
     let e1 = sym_evec1(m, e0, evals[1]);
     let e2 = cross(e1, e0);
-    let (evec0, evec1, evec2) = (e0, e1, e2);
-
-    let cols = [evec0, evec1, evec2];
+    let cols = [e0, e1, e2];
     std::array::from_fn(|i| std::array::from_fn(|j| cols[j][i]))
 }
 
@@ -280,7 +288,11 @@ fn sym_evec0(m: &Mat3, eval0: f64) -> [f64; 3] {
     let rows: [[f64; 3]; 3] = std::array::from_fn(|i| {
         std::array::from_fn(|j| m[i][j] - if i == j { eval0 } else { 0.0 })
     });
-    let crosses = [cross(rows[0], rows[1]), cross(rows[0], rows[2]), cross(rows[1], rows[2])];
+    let crosses = [
+        cross(rows[0], rows[1]),
+        cross(rows[0], rows[2]),
+        cross(rows[1], rows[2]),
+    ];
     let norms_sq = crosses.map(|c| dot(c, c));
 
     if norms_sq.iter().all(|&d| d <= 1e-20) {
@@ -313,7 +325,7 @@ fn sym_evec1(m: &Mat3, evec0: [f64; 3], eval1: f64) -> [f64; 3] {
     if n < 1e-20 {
         u
     } else {
-        std::array::from_fn(|k| (p / n) * u[k] + (q / n) * v[k])
+        std::array::from_fn(|k| f64::mul_add(q / n, v[k], (p / n) * u[k]))
     }
 }
 
@@ -419,21 +431,9 @@ mod tests {
             let range = Uniform::new(-scale, scale).unwrap();
             for _ in 0..1500 {
                 let m: Mat3 = [
-                    [
-                        rng.sample(range),
-                        rng.sample(range),
-                        rng.sample(range),
-                    ],
-                    [
-                        rng.sample(range),
-                        rng.sample(range),
-                        rng.sample(range),
-                    ],
-                    [
-                        rng.sample(range),
-                        rng.sample(range),
-                        rng.sample(range),
-                    ],
+                    [rng.sample(range), rng.sample(range), rng.sample(range)],
+                    [rng.sample(range), rng.sample(range), rng.sample(range)],
+                    [rng.sample(range), rng.sample(range), rng.sample(range)],
                 ];
                 record(m, &mut sv_errs, &mut recon_errs, &mut ortho_errs);
             }
@@ -456,21 +456,13 @@ mod tests {
                 [0.0, 1.0 + 1e-14, 0.0],
                 [0.0, 0.0, 1.0 - 1e-14],
             ],
-            [
-                [1.0, 1e-15, 0.0],
-                [1e-15, 1.0, 1e-15],
-                [0.0, 1e-15, 1.0],
-            ],
+            [[1.0, 1e-15, 0.0], [1e-15, 1.0, 1e-15], [0.0, 1e-15, 1.0]],
             // Rank-deficient
             [[0.0; 3]; 3],
             [[1.0, 2.0, 3.0], [2.0, 4.0, 6.0], [3.0, 6.0, 9.0]],
             [[1.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 0.0]],
             // Extreme dynamic range
-            [
-                [1e15, 1e-15, 0.0],
-                [0.0, 1e15, 1e-15],
-                [1e-15, 0.0, 1e15],
-            ],
+            [[1e15, 1e-15, 0.0], [0.0, 1e15, 1e-15], [1e-15, 0.0, 1e15]],
             [[1e-15, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1e15]],
             // Reflections (det = −1)
             [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
@@ -610,16 +602,8 @@ mod tests {
         assert!(s[1].abs() >= s[2].abs(), "|s[1]| < |s[2]|: {}", s[1].abs());
 
         // Proper rotations
-        assert!(
-            (det3(&u) - 1.0).abs() < 1e-10,
-            "det(U) = {}",
-            det3(&u)
-        );
-        assert!(
-            (det3(&v) - 1.0).abs() < 1e-10,
-            "det(V) = {}",
-            det3(&v)
-        );
+        assert!((det3(&u) - 1.0).abs() < 1e-10, "det(U) = {}", det3(&u));
+        assert!((det3(&v) - 1.0).abs() < 1e-10, "det(V) = {}", det3(&v));
 
         // Orthogonality: U^T U = I and V^T V = I
         for i in 0..3 {
