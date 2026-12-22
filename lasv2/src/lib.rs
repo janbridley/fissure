@@ -55,7 +55,7 @@ pub fn lasv2<T: Float>(
     let gt = *g;
     let ga = gt.abs();
 
-    let (mut clt, mut srt, mut slt, mut crt) = (T::one(), T::one(), T::one(), T::one());
+    let [mut clt, mut srt, mut slt, mut crt] = [T::one(); 4];
 
     if ga == T::zero() {
         // Diagonal matrix
@@ -91,15 +91,15 @@ pub fn lasv2<T: Float>(
                 d / fa
             }; // Note that 0.0 <= l <= 1.0
             let m = gt / ft; // Note that abs(m) <= 1/ε
-            let mm = m * m;
+            let mm = m.powi(2);
 
             let mut t = two - l; // T >= 1.0
 
-            let s = (mm + t * t).sqrt(); // 1 <= s <= 1 + 1/ε
+            let s = (mm + t.powi(2)).sqrt(); // 1 <= s <= 1 + 1/ε
             let r = if l == T::zero() {
                 m.abs()
             } else {
-                (mm + l * l).sqrt()
+                (mm + l.powi(2)).sqrt()
             }; // 0 <= r <= 1 + 1/ε
 
             let a = (s + r) / two; // 1 <= a <= 1 + abs(m);
