@@ -44,73 +44,70 @@ pub fn lasv2<T: Float>(
     let gt = *g;
     let ga = gt.abs();
 
-    // pmax indexes the largest magnitude among f (1), g (2), and h (3).
-    let mut pmax = if swap { 3 } else { 1 };
-    let [mut clt, mut srt, mut slt, mut crt] = [T::one(); 4];
-
+    let (clt, srt, slt, crt, use_rotation_signs);
+    // LAPACK uses half the spacing at one under round-to-nearest.
+    let eps = T::epsilon() / two;
+    // Compare 2^p times the larger diagonal magnitude with |g|.
+    // Cap the operand to keep scaling exact even near overflow.
+    let scaled = fa.min(T::max_value() * eps) * (T::one() / eps);
     if ga == T::zero() {
         // Diagonal matrix
+        use_rotation_signs = fa.is_nan() || ha.is_nan();
         *ssmin = ha;
         *ssmax = fa;
         (clt, crt) = (T::one(), T::one());
         (slt, srt) = (T::zero(), T::zero());
+    } else if ga > scaled && fa.is_finite() {
+        // Absolute value of g is very large.
+        use_rotation_signs = true;
+        *ssmax = ga;
+        *ssmin = if ha > T::one() {
+            fa / (ga / ha)
+        } else {
+            (fa / ga) * ha
+        };
+        (clt, srt) = (T::one(), T::one());
+        slt = ht / gt;
+        crt = ft / gt;
     } else {
-        let mut ga_small = true;
-        if ga > fa {
-            pmax = 2;
-            // LAPACK's xLAMCH('E') is half the spacing at one for round-to-nearest.
-            if (fa / ga) < T::epsilon() / two {
-                // Absolute value of g is very large.
-                ga_small = false;
-                *ssmax = ga;
-                if ha > T::one() {
-                    *ssmin = fa / (ga / ha);
-                } else {
-                    *ssmin = (fa / ga) * ha;
-                }
-                (clt, srt) = (T::one(), T::one());
-                slt = ht / gt;
-                crt = ft / gt;
-            }
-        }
-        if ga_small {
-            // Normal case
-            let d = fa - ha;
-            let mut l = if d == fa {
-                T::one() // Handle infinite F or H
-            } else {
-                d / fa
-            }; // Note that 0.0 <= l <= 1.0
-            let m = gt / ft; // Note that abs(m) <= 1/ε
-            let mm = m.powi(2);
+        // Normal case
+        let d = fa - ha;
+        let mut l = if d == fa {
+            T::one() // Handle infinite F or H
+        } else {
+            d / fa
+        }; // Note that 0.0 <= l <= 1.0
+        let m = gt / ft; // Note that abs(m) <= 1/ε
+        let mm = m.powi(2);
 
-            let mut t = two - l; // T >= 1.0
+        let mut t = two - l; // T >= 1.0
 
-            let s = (mm + t.powi(2)).sqrt(); // 1 <= s <= 1 + 1/ε
-            let r = if l == T::zero() {
-                m.abs()
-            } else {
-                (mm + l.powi(2)).sqrt()
-            }; // 0 <= r <= 1 + 1/ε
+        let s = (mm + t.powi(2)).sqrt(); // 1 <= s <= 1 + 1/ε
+        let r = if l == T::zero() {
+            m.abs()
+        } else {
+            (mm + l.powi(2)).sqrt()
+        }; // 0 <= r <= 1 + 1/ε
 
-            let a = (s + r) / two; // 1 <= a <= 1 + abs(m);
+        let a = (s + r) / two; // 1 <= a <= 1 + abs(m);
 
-            *ssmin = ha / a;
-            *ssmax = fa * a;
+        use_rotation_signs = a.is_nan();
+        *ssmin = ha / a;
+        *ssmax = fa * a;
 
-            t = match (mm == T::zero(), l == T::zero()) {
-                // TODO: is this correct?
-                (true, true) => two.copysign(ft) * gt.signum(),
-                (true, false) => gt / d.copysign(ft) + m / t,
-                (false, _) => (m / (s + t) + m / (r + l)) * (T::one() + a),
-            };
-            l = (t * t + four).sqrt();
-            crt = two / l;
-            srt = t / l;
-            clt = (crt + srt * m) / a;
-            slt = (ht / ft) * srt / a;
-        }
+        t = match (mm == T::zero(), l == T::zero()) {
+            // Even a tiny nonzero g sets the rotation when fa == ha.
+            (true, true) => two.copysign(ft) * gt.signum(),
+            (true, false) => gt / d.copysign(ft) + m / t,
+            (false, _) => (m / (s + t) + m / (r + l)) * (T::one() + a),
+        };
+        l = (t * t + four).sqrt();
+        crt = two / l;
+        srt = t / l;
+        clt = (crt + srt * m) / a;
+        slt = (ht / ft) * srt / a;
     }
+
     if swap {
         (*csl, *csr) = (srt, slt);
         (*snl, *snr) = (crt, clt);
@@ -118,14 +115,20 @@ pub fn lasv2<T: Float>(
         (*csl, *csr) = (clt, crt);
         (*snl, *snr) = (slt, srt);
     }
-    let tsign = match pmax {
-        1 => csr.signum() * csl.signum() * f.signum(),
-        2 => snr.signum() * csl.signum() * g.signum(),
-        3 => snr.signum() * snl.signum() * h.signum(),
-        _ => unreachable!(),
-    };
-    *ssmax = ssmax.copysign(tsign);
-    *ssmin = ssmin.copysign(tsign * f.signum() * h.signum());
+
+    if use_rotation_signs {
+        // Keep the rotation-based sign rule for very large g and NaNs.
+        let (rotation, entry) = if ga > fa { (srt, gt) } else { (crt, ft) };
+        let tsign = rotation.signum() * clt.signum() * entry.signum();
+        *ssmax = ssmax.copysign(tsign);
+        *ssmin = ssmin.copysign(tsign * f.signum() * h.signum());
+    } else {
+        // In the normal case crt and clt are positive. When ga > fa,
+        // srt has the sign of gt / ft, so srt * gt has the sign of ft.
+        // The second sign then follows from the determinant, including signed zeros.
+        *ssmax = ssmax.copysign(ft);
+        *ssmin = ssmin.copysign(ht);
+    }
 }
 
 #[cfg(test)]
