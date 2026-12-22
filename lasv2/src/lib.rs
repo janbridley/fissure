@@ -147,6 +147,31 @@ mod tests {
     const LARGE_F64: f64 = 1e30;
 
     #[rstest]
+    #[case::single(f32::EPSILON / 2.0)]
+    #[case::double(f64::EPSILON / 2.0)]
+    fn test_large_g_threshold<T: Float>(#[case] cutoff: T) {
+        let two = T::one() + T::one();
+        let g = -T::one();
+        let step = cutoff * T::epsilon();
+        for (x, large_g) in [
+            (cutoff - step, true),
+            (cutoff, false),
+            (cutoff + step, false),
+        ] {
+            for (f, h) in [(x, x / two), (x / two, x)] {
+                let [mut lo, mut hi, mut sr, mut cr, mut sl, mut cl] = [T::zero(); 6];
+                lasv2(
+                    &f, &g, &h, &mut lo, &mut hi, &mut sr, &mut cr, &mut sl, &mut cl,
+                );
+
+                // Negative g distinguishes the branches by the signs of both values.
+                assert_eq!(hi.is_sign_negative(), large_g);
+                assert_eq!(lo.is_sign_negative(), large_g);
+            }
+        }
+    }
+
+    #[rstest]
     #[case::eye((1.0, 0.0, 1.0))]
     #[case::eye_neg((-1.0, 0.0, -1.0))]
     #[case::topright((0.0, 5.0, 0.0))]
