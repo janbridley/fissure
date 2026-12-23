@@ -1,19 +1,18 @@
-/*! Faithful port of LAPACK's `lasv2` subroutine with Rust generic types.
+/*! Singular value decomposition of a 2×2 upper-triangular matrix.
 
 Given the elements `f`, `g`, and `h` of an upper-triangular matrix:
 ```text
 [ f  g ]
 [ 0  h ]
 ```
-[`lasv2`] computes the singular values and vectors of that matrix. As in LAPACK,
-singular values are not guaranteed to be positive, although we do guarantee that
-`σ_max.abs() >= σ_min.abs()`.
+[`lasv2`] computes the singular values and vectors of that matrix. It follows
+LAPACK's convention of returning signed singular values ordered by magnitude.
 
-This function operates on `T: num_traits::Float`, which is automatically implemented
-for `f32` and `f64` and can be implemented for custom types as desired. While the code
-guarantees accuracy up to a few units in last place for `f32` and `f64`, no guarantees
-are made for alternative types that do not share behavior with IEEE floats.
+The singular values use LAPACK's scaling. The rotations use the half-angle
+formulas of [Hari and Matejaš (2009)](https://doi.org/10.1016/j.amc.2008.12.086)
+with independent normalization of the right rotation.
 
+The function accepts any `T: num_traits::Float`, including `f32` and `f64`.
 */
 use num_traits::Float;
 
@@ -75,7 +74,7 @@ pub fn lasv2<T: Float>(
     } else {
         // Normal case
         let d = fa - ha;
-        let mut l = if d == fa {
+        let l = if d == fa {
             T::one() // Handle infinite F or H
         } else {
             d / fa
@@ -83,7 +82,7 @@ pub fn lasv2<T: Float>(
         let m = gt / ft; // Note that abs(m) <= 1/ε
         let mm = m.powi(2);
 
-        let mut t = two - l; // T >= 1.0
+        let t = two - l; // T >= 1.0
 
         let s = (mm + t.powi(2)).sqrt(); // 1 <= s <= 1 + 1/ε
         let r = if l == T::zero() {
@@ -98,17 +97,38 @@ pub fn lasv2<T: Float>(
         *ssmin = ha / a;
         *ssmax = fa * a;
 
-        t = match (mm == T::zero(), l == T::zero()) {
-            // Even a tiny nonzero g sets the rotation when fa == ha.
-            (true, true) => two.copysign(ft) * gt.signum(),
-            (true, false) => gt / d.copysign(ft) + m / t,
-            (false, _) => (m / (s + t) + m / (r + l)) * (T::one() + a),
-        };
-        l = (t.powi(2) + four).sqrt();
-        crt = two / l;
-        srt = t / l;
-        clt = (crt + srt * m) / a;
-        slt = (ht / ft) * srt / a;
+        if mm > T::zero() && !use_rotation_signs {
+            // Hari and Matejaš (2009), Eqs. (2.10) and (2.11), scaled by ft.
+            let x = ht / ft;
+            // l*t = (1 - |x|)(1 + |x|) = 1 - x². Taking (fa - ha) before division
+            // division preserves the gap between the two when |x| is close to 1.
+            let delta = l.mul_add(t, mm);
+            // s*r = hypot(delta, 2*m*x), so delta / (s*r) gives the cosine
+            // of twice the left rotation angle without another square root.
+            let hypot = s * r;
+            let denom = delta + hypot;
+            let tan_l = ((two * m) * x) / denom; // half-angle formula has no cancellation
+            let tan_r = x.mul_add(tan_l, m);
+
+            clt = ((T::one() + delta / hypot) / two).sqrt();
+            slt = tan_l * clt;
+            // Normalize the right rotation independently of the rounded scale a.
+            crt = (T::one() / tan_r.mul_add(tan_r, T::one())).sqrt();
+            srt = tan_r * crt;
+        } else {
+            // Keep LAPACK's formulas when m² rounds to zero or the scale is NaN.
+            let twice_tan = match (mm == T::zero(), l == T::zero()) {
+                // Even a tiny nonzero g sets the rotation when fa == ha.
+                (true, true) => two.copysign(ft) * gt.signum(),
+                (true, false) => gt / d.copysign(ft) + m / t,
+                (false, _) => (m / (s + t) + m / (r + l)) * (T::one() + a),
+            };
+            let length = (twice_tan.powi(2) + four).sqrt();
+            crt = two / length;
+            srt = twice_tan / length;
+            clt = (crt + srt * m) / a;
+            slt = (ht / ft) * srt / a;
+        }
     }
 
     if swap {
@@ -143,6 +163,83 @@ mod tests {
     const SMALL_F64: f64 = 1e-15;
     const LARGE_F64: f64 = 1e30;
 
+    fn decompose<T: Float>(f: T, g: T, h: T) -> [T; 6] {
+        let [mut lo, mut hi, mut sr, mut cr, mut sl, mut cl] = [T::zero(); 6];
+        lasv2(
+            &f, &g, &h, &mut lo, &mut hi, &mut sr, &mut cr, &mut sl, &mut cl,
+        );
+        [hi, lo, cl, sl, cr, sr]
+    }
+
+    #[test]
+    fn test_independent_right_rotation() {
+        // The columns have equal length and a negative dot product, so the
+        // leading right vector is (1, -1) / sqrt(2). Both components should
+        // round correctly when normalized from the right tangent.
+        let [hi, lo, cl, sl, cr, sr] = decompose(5.0_f64, -4.0, -3.0);
+        let c = std::f64::consts::FRAC_1_SQRT_2;
+        assert_eq!([cr, sr], [c, -c]);
+        assert_ulps_eq!(cl, 3.0 / 10.0_f64.sqrt());
+        assert_ulps_eq!(sl, 1.0 / 10.0_f64.sqrt());
+        assert_ulps_eq!(hi, 3.0 * 5.0_f64.sqrt());
+        assert_ulps_eq!(lo, -5.0_f64.sqrt());
+        assert_eq!(decompose(-3.0, -4.0, 5.0), [hi, lo, sr, cr, sl, cl]);
+
+        let c = std::f32::consts::FRAC_1_SQRT_2;
+        assert_eq!(decompose(5.0_f32, -4.0, -3.0)[4..], [c, -c]);
+    }
+
+    #[test]
+    fn test_one_ulp_diagonal_gap() {
+        // With g = f - h, the double-angle tangents are h/f and f/h.
+        // Both angles approach π/8. Forming 1 - (h/f)² directly loses
+        // much of the gap when the diagonals are this close.
+        let f = 3.0_f64;
+        let h = f.next_down();
+        let [_, _, cl, sl, cr, sr] = decompose(f, f - h, h);
+        let c = (2.0 + std::f64::consts::SQRT_2).sqrt() / 2.0;
+        let s = (2.0 - std::f64::consts::SQRT_2).sqrt() / 2.0;
+        for (cos, sin) in [(cl, sl), (cr, sr)] {
+            assert_ulps_eq!(cos, c, max_ulps = 2);
+            assert_ulps_eq!(sin, s, max_ulps = 2);
+        }
+    }
+
+    #[rstest]
+    #[case::single(f32::MIN_POSITIVE)]
+    #[case::double(f64::MIN_POSITIVE)]
+    fn test_tiny_ratio<T: Float + std::fmt::Debug>(#[case] min_normal: T) {
+        let one = T::one();
+        let two = one + one;
+        let g = -min_normal * T::epsilon();
+
+        // g / 2 rounds to negative zero. Equal diagonal magnitudes still
+        // require a 45-degree rotation with the sign determined by g.
+        let c = one / two.sqrt();
+        assert_eq!(decompose(two, g, -two), [two, -two, c, c, c, -c]);
+
+        // One spacing below 2, the direct division by the gap recovers the sines.
+        let h = -(two - T::epsilon());
+        let s = min_normal / two;
+        assert_eq!(decompose(two, g, h), [two, h, one, s, one, -s]);
+
+        // A positive subnormal square takes the independent normalization path.
+        let c = (one / two).sqrt();
+        assert_eq!(
+            decompose(two, -min_normal.sqrt(), -two),
+            [two, -two, c, c, c, -c]
+        );
+    }
+
+    #[test]
+    fn test_nonfinite_rotations() {
+        let [hi, lo, cl, sl, cr, sr] = decompose(f64::NEG_INFINITY, 1.0, 2.0);
+        assert_eq!([hi, lo, cl, cr], [f64::NEG_INFINITY, 2.0, 1.0, 1.0]);
+        assert_eq!(sl.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(sr.to_bits(), (-0.0_f64).to_bits());
+        assert!(decompose(2.0, 1.0, f64::NAN).into_iter().all(f64::is_nan));
+    }
+
     #[rstest]
     #[case::single(f32::EPSILON / 2.0)]
     #[case::double(f64::EPSILON / 2.0)]
@@ -156,10 +253,7 @@ mod tests {
             (cutoff + step, false),
         ] {
             for (f, h) in [(x, x / two), (x / two, x)] {
-                let [mut lo, mut hi, mut sr, mut cr, mut sl, mut cl] = [T::zero(); 6];
-                lasv2(
-                    &f, &g, &h, &mut lo, &mut hi, &mut sr, &mut cr, &mut sl, &mut cl,
-                );
+                let [hi, lo, cl, sl, cr, sr] = decompose(f, g, h);
 
                 // Negative g distinguishes the branches by the signs of both values.
                 assert_eq!(hi.is_sign_negative(), large_g);
@@ -188,16 +282,11 @@ mod tests {
     #[case::large_mixed_signs((LARGE_F64, -LARGE_F64, LARGE_F64))]
     #[case::large_opposite_signs((-LARGE_F64, LARGE_F64, -LARGE_F64))]
     fn test_lasv2_param(#[case] (f, g, h): (f64, f64, f64)) {
-        let (mut ssmin, mut ssmax, mut snr, mut csr, mut snl, mut csl) =
-            (0.0_f64, 0.0, 0.0, 0.0, 0.0, 0.0);
-
-        lasv2(
-            &f, &g, &h, &mut ssmin, &mut ssmax, &mut snr, &mut csr, &mut snl, &mut csl,
-        );
-        assert!(ssmax.abs() >= ssmin);
+        let [ssmax, ssmin, csl, snl, csr, snr] = decompose(f, g, h);
+        assert!(ssmax.abs() >= ssmin.abs());
         assert!((ssmin <= 0.0 && ssmax <= 0.0) || ssmin >= 0.0);
-        assert_ulps_eq!(snr * snr + csr * csr, 1.0, max_ulps = 4);
-        assert_ulps_eq!(snl * snl + csl * csl, 1.0, max_ulps = 4);
+        assert_ulps_eq!(snr.mul_add(snr, csr * csr), 1.0, max_ulps = 4);
+        assert_ulps_eq!(snl.mul_add(snl, csl * csl), 1.0, max_ulps = 4);
 
         // Validate rotation matrices approximately
         let matrix = faer::mat![[f, g], [0.0, h]];
