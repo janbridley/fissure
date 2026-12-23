@@ -34,8 +34,6 @@ pub fn lasv2<T: Float>(
     csl: &mut T,
 ) {
     let two = T::one() + T::one();
-    let four = two + two;
-
     // Order the diagonal entries by magnitude.
     let swap = h.abs() > f.abs();
     let (ft, ht) = if swap { (*h, *f) } else { (*f, *h) };
@@ -101,7 +99,7 @@ pub fn lasv2<T: Float>(
             // Hari and Matejaš (2009), Eqs. (2.10) and (2.11), scaled by ft.
             let x = ht / ft;
             // l*t = (1 - |x|)(1 + |x|) = 1 - x². Taking (fa - ha) before division
-            // division preserves the gap between the two when |x| is close to 1.
+            // preserves the gap between the two when |x| is close to 1.
             let delta = l.mul_add(t, mm);
             // s*r = hypot(delta, 2*m*x), so delta / (s*r) gives the cosine
             // of twice the left rotation angle without another square root.
@@ -123,6 +121,7 @@ pub fn lasv2<T: Float>(
                 (true, false) => gt / d.copysign(ft) + m / t,
                 (false, _) => (m / (s + t) + m / (r + l)) * (T::one() + a),
             };
+            let four = two + two;
             let length = (twice_tan.powi(2) + four).sqrt();
             crt = two / length;
             srt = twice_tan / length;
